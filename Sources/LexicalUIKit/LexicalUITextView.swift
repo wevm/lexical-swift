@@ -314,6 +314,15 @@
       do {
         try replayForeignEdits()
         try body()
+        // Text the text view added while the model's edit was applied (an
+        // accepted prediction's suffix, a second time) is no edit of its
+        // own to replay: the model's text is shown again. An edit it made
+        // outside rendering replays before the next input.
+        if !isRendering, foreignEdits.isEmpty, controller.markedRange == nil, !editor.isComposing(),
+          textStorage.length > controller.document.length
+        {
+          try controller.renderAll(replacing: textStorage.length)
+        }
       } catch {
         try? editor._onError(error)
       }

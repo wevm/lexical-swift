@@ -738,7 +738,11 @@ Reversible choices made porting `@lexical/extension` under Q18.
   `NSTextStorage.didProcessEditingNotification` and, before the next input,
   the model's text is shown again and the edit replays as a replacement,
   as JS's mutation observer folds DOM edits it did not make back into the
-  model. `undoManager` on iOS is the editor's history, so Command-Z, shake
+  model. Text it adds while the model's edit is applied (UIKit can add an
+  accepted prediction's suffix a second time then) is no input: after the
+  input the storage is longer than the rendering, and the model's text is
+  shown again, as the mutation observer removes DOM it didn't make.
+  `undoManager` on iOS is the editor's history, so Command-Z, shake
   and the three-finger swipe undo through `historyUndo`. Each dispatch is a discrete update followed by
   `drainMicrotasks()`, and the views install a main run loop observer that
   drains microtasks before the loop sleeps, so updates an app makes outside
