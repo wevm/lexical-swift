@@ -1002,7 +1002,13 @@
       perform {
         let target = TextKitRange(location: range.location, length: range.length)
         if text.isEmpty {
-          try controller.beforeInput("deleteContent", targetRange: target)
+          // The keyboard's delete key with nothing before the caret asks to
+          // delete the empty range there, which is Backspace, as Safari
+          // reports `deleteContentBackward` with a collapsed target range;
+          // as `deleteContent` it would delete forward.
+          try controller.beforeInput(
+            range.length == 0 && range == selectedRange ? "deleteContentBackward" : "deleteContent",
+            targetRange: target)
         } else {
           try controller.insertText(text, replacementRange: target)
         }

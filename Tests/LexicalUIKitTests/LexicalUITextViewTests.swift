@@ -1156,6 +1156,34 @@
       _ = window
     }
 
+    @Test func softwareKeyboardBackspaceAtTheStartUsesTheBackwardCommand() throws {
+      let (view, window) = try makeView()
+      view.allowsDeleteWhenEmpty = true
+      var directions: [Bool] = []
+      let remove = view.editor.registerCommand(
+        DELETE_CHARACTER_COMMAND,
+        { backward, _ in
+          directions.append(backward)
+          return backward
+        }, COMMAND_PRIORITY_HIGH)
+      defer { remove() }
+      let start = NSRange(location: 0, length: 0)
+      #expect(!view.textView(view, shouldChangeTextIn: start, replacementText: ""))
+      #expect(directions == [true])
+      // Before text too, without the option.
+      view.allowsDeleteWhenEmpty = false
+      view.insertText("ab")
+      view.selectedRange = start
+      #expect(!view.textView(view, shouldChangeTextIn: start, replacementText: ""))
+      #expect(directions == [true, true])
+      #expect(view.text == "ab")
+      let first = NSRange(location: 0, length: 1)
+      #expect(!view.textView(view, shouldChangeTextIn: first, replacementText: ""))
+      #expect(directions == [true, true, false])
+      #expect(view.text == "b")
+      _ = window
+    }
+
     @Test func heightRangeTogglesScrollingAndClippingAtUpperBound() throws {
       let (view, window) = try makeView()
       view.heightRange = 30...120
