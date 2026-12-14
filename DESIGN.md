@@ -742,6 +742,16 @@ Reversible choices made porting `@lexical/extension` under Q18.
   accepted prediction's suffix a second time then) is no input: after the
   input the storage is longer than the rendering, and the model's text is
   shown again, as the mutation observer removes DOM it didn't make.
+  The keyboard's inline prediction (attributed marked text in a color,
+  with the caret before it) is shown by the text view and kept out of the
+  model, so an app reading the editor (a draft, a send) never gets words
+  the user didn't accept: the keyboard types what it accepts, and any
+  other input, selection change, commit or loss of focus takes it away.
+  A commit with edits the keyboard didn't type (an app's update, undo,
+  paste) or that ends a composition is wrapped in the input delegate's
+  `textWillChange` / `selectionWillChange` and their `did` calls, as
+  `UITextInput` requires, so Shift, autocorrection and the predictions
+  follow the new text; the keyboard's own input isn't.
   `undoManager` on iOS is the editor's history, so Command-Z, shake
   and the three-finger swipe undo through `historyUndo`. Each dispatch is a discrete update followed by
   `drainMicrotasks()`, and the views install a main run loop observer that

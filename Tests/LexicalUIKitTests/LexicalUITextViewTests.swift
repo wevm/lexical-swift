@@ -1206,6 +1206,90 @@
       _ = window
     }
 
+    @Test func inlinePredictiveTextStaysOutOfEditorStateUntilAccepted() throws {
+      let (view, window) = try makeView()
+      #expect(view.becomeFirstResponder())
+      view.insertText("Beautif")
+      let prediction = NSAttributedString(
+        string: "ul", attributes: [.foregroundColor: UIColor.secondaryLabel])
+      view.setAttributedMarkedText(prediction, selectedRange: NSRange(location: 0, length: 0))
+      #expect(view.text == "Beautiful")
+      #expect(view.markedTextRange != nil)
+      let beforeDismiss = try view.editor.read(.latest) { try getRoot().getTextContent() }
+      #expect(beforeDismiss == "Beautif")
+
+      // Dismissing the keyboard strips the unaccepted inline completion.
+      #expect(view.resignFirstResponder())
+      #expect(view.text == "Beautif")
+      #expect(view.markedTextRange == nil)
+      #expect(try view.editor.read(.latest) { try getRoot().getTextContent() } == "Beautif")
+
+      // Programmatic clear (e.g. Send) drops the inline completion without resurrecting it.
+      #expect(view.becomeFirstResponder())
+      view.setAttributedMarkedText(prediction, selectedRange: NSRange(location: 0, length: 0))
+      #expect(view.markedTextRange != nil)
+      try view.editor.update(discrete: true) {
+        try getRoot().clear().append(createParagraphNode())
+      }
+      #expect(view.text == "")
+      #expect(view.markedTextRange == nil)
+      #expect(try view.editor.read(.latest) { try getRoot().getTextContent() } == "")
+
+      // unmarkText drops an unaccepted inline completion rather than committing it.
+      view.insertText("Beautif")
+      view.setAttributedMarkedText(prediction, selectedRange: NSRange(location: 0, length: 0))
+      view.unmarkText()
+      #expect(view.text == "Beautif")
+      #expect(view.markedTextRange == nil)
+      #expect(try view.editor.read(.latest) { try getRoot().getTextContent() } == "Beautif")
+      _ = window
+    }
+
+    @Test func programmaticClearNotifiesInputDelegate() throws {
+      final class SpyInputDelegate: NSObject, UITextInputDelegate {
+        var textWill = 0
+        var textDid = 0
+        var selWill = 0
+        var selDid = 0
+        func selectionWillChange(_ textInput: (any UITextInput)?) { selWill += 1 }
+        func selectionDidChange(_ textInput: (any UITextInput)?) { selDid += 1 }
+        func textWillChange(_ textInput: (any UITextInput)?) { textWill += 1 }
+        func textDidChange(_ textInput: (any UITextInput)?) { textDid += 1 }
+        func conversationContext(
+          _ context: UIConversationContext?, didChange textInput: (any UITextInput)?
+        ) {}
+      }
+      let (view, window) = try makeView()
+      #expect(view.becomeFirstResponder())
+      let spy = SpyInputDelegate()
+      let previous = view.inputDelegate
+      view.inputDelegate = spy
+      defer { view.inputDelegate = previous }
+
+      try view.editor.update(discrete: true) {
+        try getRoot().clear().append(createParagraphNode().append(createTextNode("Hello")))
+      }
+      #expect(spy.textWill >= 1)
+      #expect(spy.textDid >= 1)
+      #expect(spy.selWill >= 1)
+      #expect(spy.selDid >= 1)
+
+      let beforeClear = (spy.textWill, spy.textDid)
+      try view.editor.update(discrete: true) {
+        try getRoot().clear().append(createParagraphNode())
+      }
+      #expect(spy.textWill == beforeClear.0 + 1)
+      #expect(spy.textDid == beforeClear.1 + 1)
+
+      // The keyboard's own typing isn't news to it.
+      let beforeTyping = spy.textWill
+      view.insertText("a")
+      view.deleteBackward()
+      #expect(view.text == "")
+      #expect(spy.textWill == beforeTyping)
+      _ = window
+    }
+
     /// Renders `view` at 2×, returning its color at a point and a
     /// comparison that takes either byte order.
     private func render(

@@ -154,6 +154,12 @@
     private var lastLaidOutWidth: CGFloat = 0
     /// Whether `showMarkedText()` underlined a marked range.
     private var showsMarkedText = false
+    /// The keyboard's inline prediction, which the text view shows itself:
+    /// it is no input until the keyboard accepts it by typing it.
+    private var inlinePredictionRange: NSRange?
+    /// Set while the keyboard's own input is applied: it knows what it
+    /// typed, so the commit doesn't tell it the text changed.
+    private var isApplyingKeyboardInput = false
 
     /// Whether the editor's state can show the placeholder, as of the last
     /// commit.
@@ -310,7 +316,10 @@
       removeListeners.forEach { $0() }
     }
 
-    private func perform(_ body: () throws -> Void) {
+    private func perform(keyboard: Bool = false, _ body: () throws -> Void) {
+      let wasApplyingKeyboardInput = isApplyingKeyboardInput
+      isApplyingKeyboardInput = wasApplyingKeyboardInput || keyboard
+      defer { isApplyingKeyboardInput = wasApplyingKeyboardInput }
       do {
         try replayForeignEdits()
         try body()
@@ -318,7 +327,8 @@
         // accepted prediction's suffix, a second time) is no edit of its
         // own to replay: the model's text is shown again. An edit it made
         // outside rendering replays before the next input.
-        if !isRendering, foreignEdits.isEmpty, controller.markedRange == nil, !editor.isComposing(),
+        if !isRendering, foreignEdits.isEmpty, inlinePredictionRange == nil,
+          controller.markedRange == nil, !editor.isComposing(),
           textStorage.length > controller.document.length
         {
           try controller.renderAll(replacing: textStorage.length)
@@ -330,6 +340,8 @@
 
     private func recordForeignEdit() {
       guard !isRendering, textStorage.editedMask.contains(.editedCharacters) else { return }
+      // The replay renders the model's text again, without the prediction.
+      inlinePredictionRange = nil
       let edited = textStorage.editedRange
       foreignEdits.append(
         (
@@ -361,6 +373,7 @@
     /// Applies a commit's edits and styles to the text storage, and the
     /// model's selection to the view.
     private func apply(_ update: TextKitUpdate) {
+      clearInlinePrediction()
       // A commit that did not come from input finds the text edited on its
       // own: those edits are lost, and the model's text is shown again.
       if !foreignEdits.isEmpty, !update.isFull {
@@ -371,6 +384,17 @@
       foreignEdits = []
       isRendering = true
       defer { isRendering = false }
+      // The keyboard is told about text it didn't type (an app clearing the
+      // composer after sending, undo, paste) and about the model ending the
+      // composition, so it starts afresh: Shift, autocorrection and the
+      // predictions follow the new text, as UIKit requires of a
+      // `UITextInput` whose text changes outside the keyboard.
+      let tellsKeyboard =
+        update.endsComposition || (!update.edits.isEmpty && !isApplyingKeyboardInput)
+      if tellsKeyboard {
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.textWillChange(self)
+      }
       // A selection-only update, such as a caret move or a handle drag,
       // leaves the storage alone.
       if !update.edits.isEmpty || !update.restyled.isEmpty || !update.paragraphs.isEmpty
@@ -448,12 +472,6 @@
       decorators.updateTables(update)
       canShowPlaceholder = update.canShowPlaceholder
       setNeedsLayout()
-      // The model ended the composition: the keyboard starts afresh, as
-      // after any change to the text it didn't make.
-      if update.endsComposition {
-        inputDelegate?.textWillChange(self)
-        inputDelegate?.textDidChange(self)
-      }
       showMarkedText()
       showHighlights()
       if update.selectionIsElsewhere, selectedRange.length > 0 {
@@ -477,6 +495,10 @@
         {
           scrollCaretToVisible(selected)
         }
+      }
+      if tellsKeyboard {
+        inputDelegate?.textDidChange(self)
+        inputDelegate?.selectionDidChange(self)
       }
       showsTextSelection = update.selectedNodes.isEmpty && !update.selectionIsElsewhere
       showLastBlockAtCaret()
@@ -936,28 +958,36 @@
     }
 
     public override func insertText(_ text: String) {
+      clearInlinePrediction()
       // The software keyboard's Return has no key press. Safari sends a
       // `keydown` of Enter for it, which a menu open in the editor takes.
       if text == "\n", !isPassingPresses, controller.markedRange == nil {
         var handled = false
-        perform {
+        perform(keyboard: true) {
           handled = try controller.keyDown(KeyboardEvent(key: "Enter", code: "Enter"))
         }
         if handled { return }
       }
-      perform { try controller.insertText(text) }
+      perform(keyboard: true) { try controller.insertText(text) }
     }
 
-    public override func deleteBackward() { beforeInput("deleteContentBackward") }
+    public override func deleteBackward() {
+      clearInlinePrediction()
+      perform(keyboard: true) { try controller.beforeInput("deleteContentBackward") }
+    }
 
     public override var hasText: Bool { allowsDeleteWhenEmpty || controller.document.length > 0 }
 
     public override func replace(_ range: UITextRange, withText text: String) {
-      perform { try controller.insertText(text, replacementRange: textKitRange(range)) }
+      clearInlinePrediction()
+      perform(keyboard: true) {
+        try controller.insertText(text, replacementRange: textKitRange(range))
+      }
     }
 
     public override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
-      perform {
+      clearInlinePrediction()
+      perform(keyboard: true) {
         try controller.setMarkedText(
           markedText ?? "",
           selectedRange: TextKitRange(
@@ -965,17 +995,58 @@
       }
     }
 
+    /// The keyboard's inline prediction is marked text in the secondary
+    /// color with the caret before it. The text view shows it, and the
+    /// model doesn't see it: the keyboard types the words it accepts, and
+    /// anything else takes it away.
     public override func setAttributedMarkedText(
       _ markedText: NSAttributedString?, selectedRange: NSRange
     ) {
+      if let markedText, markedText.length > 0, selectedRange == NSRange(location: 0, length: 0),
+        controller.markedRange == nil, !editor.isComposing(),
+        markedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) != nil
+      {
+        clearInlinePrediction()
+        let location = self.selectedRange.location
+        isRendering = true
+        defer { isRendering = false }
+        super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
+        inlinePredictionRange = NSRange(location: location, length: markedText.length)
+        return
+      }
+      if inlinePredictionRange != nil, markedText?.length ?? 0 == 0 {
+        clearInlinePrediction()
+        return
+      }
       setMarkedText(markedText?.string, selectedRange: selectedRange)
     }
 
+    /// Takes the inline prediction away, leaving the model's text.
+    private func clearInlinePrediction() {
+      guard let prediction = inlinePredictionRange else { return }
+      inlinePredictionRange = nil
+      let wasRendering = isRendering
+      isRendering = true
+      defer { isRendering = wasRendering }
+      super.setAttributedMarkedText(
+        NSAttributedString(string: ""), selectedRange: NSRange(location: 0, length: 0))
+      if textStorage.length > controller.document.length {
+        textStorage.replaceCharacters(
+          in: NSIntersectionRange(prediction, NSRange(location: 0, length: textStorage.length)),
+          with: "")
+      }
+    }
+
     public override func unmarkText() {
-      perform { try controller.unmarkText() }
+      if inlinePredictionRange != nil {
+        clearInlinePrediction()
+        return
+      }
+      perform(keyboard: true) { try controller.unmarkText() }
     }
 
     public override var markedTextRange: UITextRange? {
+      if inlinePredictionRange != nil { return super.markedTextRange }
       guard let marked = controller.markedRange,
         let start = position(from: beginningOfDocument, offset: marked.location),
         let end = position(from: start, offset: marked.length)
@@ -994,9 +1065,11 @@
       _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String
     ) -> Bool {
       if isRendering { return true }
-      // While composing, the keyboard asks with the caret and the key it
-      // typed, not the marked text.
-      if controller.markedRange != nil || (!text.isEmpty && range == selectedRange) {
+      // While composing, or showing an inline prediction, the keyboard asks
+      // with the caret and the key it typed, not the marked text.
+      if controller.markedRange != nil || inlinePredictionRange != nil
+        || (!text.isEmpty && range == selectedRange)
+      {
         return true
       }
       perform {
@@ -1145,6 +1218,11 @@
       showLastBlockAtCaret()
       // A drag of this cell's handle has left it for another cell.
       guard !isRendering, tableGrid?.dragSource !== self else { return }
+      if let prediction = inlinePredictionRange,
+        selectedRange != NSRange(location: prediction.location, length: 0)
+      {
+        clearInlinePrediction()
+      }
       let range = selectedRange
       if let current = try? controller.selectedRange(),
         current == TextKitRange(location: range.location, length: range.length)
@@ -1213,6 +1291,7 @@
     }
 
     public override func resignFirstResponder() -> Bool {
+      clearInlinePrediction()
       guard super.resignFirstResponder() else { return false }
       if selectionMarks > 0 { setNeedsLayout() }
       let root = rootView ?? self
